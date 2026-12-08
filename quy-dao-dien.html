@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>Quỹ Đạo Điên</title>
+<meta name="claude:search" content="Quỹ Đạo Điên là game arcade một chạm trên canvas, phong cách neon. Một chấm sáng quay quanh tâm trên hai vòng; chạm để nhảy giữa vòng trong và vòng ngoài, nhặt sao, né các cung gai đỏ. Có 3 mạng, né sát nút làm chậm thời gian, đảo chiều bất ngờ, combo, hiệu ứng hạt, nhịp nhạc và nút chia sẻ điểm. Giống các game orbit / dodge một nút." />
+<style>
+  :root { --bg:#060814; --text:#f8fafc; --mute:#94a3b8; --line:#2b3350; }
+  * { box-sizing:border-box; user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,sans-serif; display:flex; flex-direction:column; align-items:center; justify-content:center; overflow:hidden; touch-action:manipulation; }
+  canvas { height:min(86vh,calc(95vw*5/3)); aspect-ratio:3/5; max-height:760px; border-radius:16px; border:2px solid var(--line); box-shadow:0 0 60px rgba(80,120,255,.18),0 20px 50px rgba(0,0,0,.6); cursor:pointer; touch-action:none; }
+  .row { margin-top:10px; display:flex; gap:10px; align-items:center; min-height:36px; }
+  button { background:#141a33; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:8px 14px; font:600 13px system-ui,sans-serif; cursor:pointer; }
+  button:active { transform:scale(.97); }
+  #share { display:none; background:#16a34a; border-color:#16a34a; }
+  #msg { font-size:13px; color:var(--mute); max-width:300px; text-align:center; }
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+  <canvas id="game" width="360" height="600"></canvas>
+  <div class="row">
+    <button id="mute">🔊 Bật</button>
+    <button id="share">📤 Chia sẻ điểm</button>
+    <span id="msg"></span>
+  </div>
+
+<script>
+(() => {
+  const canvas=document.getElementById("game"), ctx=canvas.getContext("2d");
+  const W=360,H=600,cx=W/2,cy=H/2+10,TAU=Math.PI*2;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  canvas.width=W*dpr; canvas.height=H*dpr; ctx.scale(dpr,dpr);
+  const shareBtn=document.getElementById("share"), muteBtn=document.getElementById("mute"), msg=document.getElementById("msg");
+  const R=[88,142];                          // bán kính 2 vòng
+  const mod=a=>((a%TAU)+TAU)%TAU;
+  const angDist=(a,b)=>{const d=mod(a-b);return Math.min(d,TAU-d);};
+
+  let state="menu";
+  let th=0, dir=1, w=2, r=R[0], lane=0;
+  let obs=[], coins=[], parts=[], trail=[], texts=[], rings=[], warp=[];
+  let score=0, combo=0, maxCombo=0, near=0, hearts=3, inv=0, comboT=0;
+  let T=0, shake=0, flashA=0, flashC="255,255,255", slowT=0, pulse=0, nextBeat=0, beatN=0;
+  let obsTimer=0.6, coinTimer=0.5, flipAt=0, flipWarn=false, nextFlip=15, overAt=0, menuT=0, banner=null;
+  let best=0; try{best=Number(localStorage.getItem("quy_dao_best")||0);}catch(e){}
+  for(let i=0;i<70;i++) warp.push({a:Math.random()*TAU,d:20+Math.random()*260,s:.4+Math.random()*1.2});
+
+  // ---- âm thanh ----
+  let ac=null;
+  function audio(){ if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}} if(ac&&ac.state==="suspended")ac.resume(); return ac; }
+  let muted=false;
+  function tone(f,d=.12,type="sine",v=.15,slide=0,delay=0){
+    if(muted)return; const a=audio(); if(!a)return; const o=a.createOscillator(),g=a.createGain(),t=a.currentTime+delay;
+    o.type=type; o.frequency.setValueAtTime(f,t); if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),t+d);
+    g.gain.setValueAtTime(v,t); g.gain.exponentialRampToValueAtTime(.001,t+d); o.connect(g).connect(a.destination); o.start(t); o.stop(t+d);
+  }
+  function noise(d=.05,v=.04){
+    if(muted)return; const a=audio(); if(!a)return; const n=Math.floor(a.sampleRate*d), b=a.createBuffer(1,n,a.sampleRate), x=b.getChannelData(0);
+    for(let i=0;i<n;i++)x[i]=(Math.random()*2-1)*(1-i/n);
+    const s=a.createBufferSource(),g=a.createGain(); s.buffer=b; g.gain.value=v; s.connect(g).connect(a.destination); s.start();
+  }
+  const NOTES=[523,587,659,784,880,1047,1175,1319];
+  const vib=ms=>{try{navigator.vibrate&&navigator.vibrate(ms);}catch(e){}};
+  muteBtn.onclick=()=>{muted=!muted; muteBtn.textContent=muted?"🔇 Tắt":"🔊 Bật"; muteBtn.blur();};
+
+  // ---- tiện ích hiệu ứng ----
+  const pos=(ang,rad)=>({x:cx+Math.cos(ang)*rad,y:cy+Math.sin(ang)*rad});
+  function burst(x,y,n,color,spd=160){
+    for(let i=0;i<n;i++){const a=Math.random()*TAU,s=40+Math.random()*spd; parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.4+Math.random()*.5,m:.9,c:color,s:2+Math.random()*3});}
+  }
+  function say(t,c,big){ texts.push({t,c,life:1,y:cy-R[1]-40,big:!!big}); }
+  function flash(c,a){flashC=c;flashA=Math.max(flashA,a);}
+  function ring(x,y,c){rings.push({x,y,r:6,life:.5,m:.5,c});}
+
+  // ---- logic ----
+  const solid=o=>{const age=T-o.born;return age>o.tele&&age<o.life;};
+  function start(){
+    th=-Math.PI/2; dir=1; w=2; lane=0; r=R[0]; obs=[]; coins=[]; parts=[]; trail=[]; texts=[]; rings=[]; banner=null;
+    score=0; combo=0; maxCombo=0; near=0; hearts=3; inv=0; slowT=0; flipAt=0; flipWarn=false; nextFlip=15;
+    obsTimer=1.4; coinTimer=.3; lastMile=0; state="playing"; shareBtn.style.display="none"; msg.textContent="";
+  }
+  function spawnObstacle(){
+    if(obs.length>=12) return;
+    const ln=Math.random()<.5?0:1;
+    const a=mod(th+dir*(1.5+Math.random()*3.2));
+    const len=.35+Math.random()*.5+Math.min(.3,score*.004);
+    const rw=(Math.random()<.5?-1:1)*(.25+Math.random()*.5);
+    obs.push({lane:ln,a,len,w:rw,born:T,tele:.9,life:5.5});
+  }
+  function spawnCoins(){
+    if(coins.length>16) return;
+    const ln=Math.random()<.5?0:1, n=3+Math.floor(Math.random()*3), a0=th+dir*(1+Math.random()*3);
+    for(let i=0;i<n;i++) coins.push({lane:ln,a:mod(a0+dir*i*.24),born:T,life:7,got:false});
+  }
+  function hit(){
+    hearts--; combo=0; inv=1.5; shake=16; flash("255,60,90",.45); vib([40,30,80]);
+    const p=pos(th,r); burst(p.x,p.y,34,"#ff3b6b",260); ring(p.x,p.y,"255,80,110");
+    tone(180,.4,"sawtooth",.18,-120); noise(.18,.08); hud();
+    if(hearts<=0){ state="over"; overAt=performance.now(); tone(130,.7,"square",.12,-70,.15);
+      if(score>best){best=score;try{localStorage.setItem("quy_dao_best",best);}catch(e){}}
+      shareBtn.style.display="inline-block"; shake=22; }
+  }
+  function hud(){}
+  function switchLane(){
+    const old=lane; lane=1-lane;
+    tone(lane?760:520,.1,"triangle",.1,lane?300:-200); noise(.06,.03);
+    let nm=false;
+    for(const o of obs){ if(!solid(o)||o.lane!==old)continue;
+      const inside=mod(th-o.a)<=o.len;
+      const ahead=dir>0?mod(o.a-th):mod(th-(o.a+o.len));
+      if(inside||ahead<.5){nm=true;break;}
+    }
+    if(nm){ near++; score+=2; slowT=.4; flash("80,220,255",.25); say("SÁT NÚT! +2","#67e8f9");
+      tone(1568,.18,"sine",.12); tone(2093,.22,"sine",.1,0,.07); vib(15); popScore(); }
+  }
+  function popScore(){ scorePop=1; checkMiles(); }
+  let scorePop=0, lastMile=0;
+  function checkMiles(){
+    if(score>=nextFlip&&!flipWarn&&state==="playing"){ flipWarn=true; flipAt=T+1.3; say("ĐẢO CHIỀU!","#fde047",true); tone(300,.5,"square",.1,200); }
+    const m=Math.floor(score/25); if(m>lastMile){ lastMile=m; banner={t:["","TUYỆT!","SIÊU ĐỈNH!","HUYỀN THOẠI!"][Math.min(3,m)]||"VÔ ĐỐI!",life:1.5};
+      flash("253,224,71",.35); for(let i=0;i<60;i++)burst(Math.random()*W,Math.random()*H*.6,1,`hsl(${Math.random()*360} 90% 60%)`,120);
+      [0,.1,.2,.3].forEach((d,k)=>tone(523*Math.pow(1.26,k),.25,"triangle",.12,0,d)); vib([20,30,20,30,40]); }
+  }
+  function action(){
+    audio();
+    if(state==="menu"){start();return;}
+    if(state==="over"){ if(performance.now()-overAt>600)start(); return; }
+    switchLane();
+  }
+  window.addEventListener("keydown",e=>{ if(e.code==="Space"||e.code==="Enter"){e.preventDefault(); if(!e.repeat)action();} });
+  canvas.addEventListener("pointerdown",e=>{e.preventDefault();action();});
+  shareBtn.onclick=async()=>{
+    const t=`🌀 Mình được ${score} điểm (né sát nút ${near} lần) trong game Quỹ Đạo Điên! Bạn qua nổi không? ${location.href.split("#")[0]}`;
+    try{ await navigator.clipboard.writeText(t); msg.textContent="Đã sao chép! Dán vào Zalo/Facebook nhé."; } catch(e){ msg.textContent=t; }
+  };
+
+  // ---- vòng lặp ----
+  let last=performance.now();
+  function frame(now){
+    const rdt=Math.min(.05,(now-last)/1000); last=now;
+    T+=rdt; menuT+=rdt;
+    const ts=slowT>0?.45:1; slowT=Math.max(0,slowT-rdt);
+    const dt=rdt*ts;
+
+    // nhịp nền
+    if(T>=nextBeat){ nextBeat=T+60/112; beatN++; pulse=1;
+      if(state==="playing"){ tone(110,.14,"sine",.14,-60); if(beatN%2===0)noise(.03,.025); } }
+    pulse=Math.max(0,pulse-rdt*3.2);
+
+    if(state==="playing"){
+      w=Math.min(4.1,2+score*.03);
+      th=mod(th+dir*w*dt);
+      r+=(R[lane]-r)*Math.min(1,dt*20);
+      inv=Math.max(0,inv-dt); comboT-=dt; if(comboT<=0&&combo>0)combo=0;
+      obsTimer-=dt; if(obsTimer<=0){ spawnObstacle(); obsTimer=Math.max(.5,1.4-score*.012)*(.8+Math.random()*.5); }
+      coinTimer-=dt; if(coinTimer<=0){ spawnCoins(); coinTimer=1.5+Math.random(); }
+      if(flipWarn&&T>=flipAt){ dir=-dir; flipWarn=false; nextFlip+=15; flash("255,255,255",.3); tone(900,.2,"triangle",.12,-500); vib(25); }
+      obs.forEach(o=>o.a=mod(o.a+o.w*dt)); coins.forEach(c=>c.a=mod(c.a-.25*dt));
+      obs=obs.filter(o=>T-o.born<o.life); coins=coins.filter(c=>!c.got&&T-c.born<c.life);
+      trail.push({x:cx+Math.cos(th)*r,y:cy+Math.sin(th)*r}); if(trail.length>26)trail.shift();
+      // nhặt sao
+      for(const c of coins){ if(angDist(th,c.a)<.17&&Math.abs(r-R[c.lane])<22){
+        c.got=true; combo++; maxCombo=Math.max(maxCombo,combo); comboT=2.2; score+=1+Math.floor(combo/5);
+        const p=pos(c.a,R[c.lane]); burst(p.x,p.y,12,"#ffd84a",120); ring(p.x,p.y,"255,216,74");
+        tone(NOTES[(combo-1)%NOTES.length]*(combo>8?2:1),.14,"triangle",.13); popScore(); pulse=Math.max(pulse,.6);
+        if(combo>0&&combo%10===0){ if(hearts<3){hearts++;say("+1 MẠNG ♥","#fb7185",true);} else say("COMBO "+combo+"!","#fde047",true); }
+      }}
+      // va chạm
+      if(inv<=0&&state==="playing"){ for(const o of obs){ if(!solid(o))continue;
+        if(Math.abs(r-R[o.lane])<15){ const d=mod(th-o.a); if(d<=o.len+.07||d>=TAU-.07){ hit(); break; } } } }
+    } else { th=mod(th+dir*1.2*rdt); }
+
+    // cập nhật hạt
+    parts.forEach(p=>{p.life-=rdt;p.x+=p.vx*rdt;p.y+=p.vy*rdt;p.vx*=.98;p.vy*=.98;}); parts=parts.filter(p=>p.life>0);
+    rings.forEach(g=>{g.life-=rdt;g.r+=170*rdt;}); rings=rings.filter(g=>g.life>0);
+    texts.forEach(t=>{t.life-=rdt*1.2;t.y-=22*rdt;}); texts=texts.filter(t=>t.life>0);
+    if(banner){banner.life-=rdt;if(banner.life<=0)banner=null;}
+    shake=Math.max(0,shake-40*rdt); flashA=Math.max(0,flashA-rdt*2.4); scorePop=Math.max(0,scorePop-rdt*5);
+    warp.forEach(s=>{ s.d+=s.s*(40+w*50)*rdt*(state==="playing"?1:.4); if(s.d>330){s.d=14;s.a=Math.random()*TAU;} });
+
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function draw(){
+    ctx.save();
+    if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+    const hue=(230+score*3+T*6)%360;
+    // nền
+    ctx.fillStyle=`hsl(${hue} 55% 6%)`; ctx.fillRect(-30,-30,W+60,H+60);
+    const bg=ctx.createRadialGradient(cx,cy,10,cx,cy,300); bg.addColorStop(0,`hsla(${hue},80%,${18+pulse*10}%,.9)`); bg.addColorStop(1,"rgba(0,0,0,0)");
+    ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+    // sao bay ra (hiệu ứng tốc độ)
+    warp.forEach(s=>{ const p=pos(s.a,s.d),q=pos(s.a,s.d-6-s.d*.04*w); ctx.strokeStyle=`rgba(255,255,255,${Math.min(.6,s.d/300)})`; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y); ctx.stroke(); });
+    // vòng chạy
+    R.forEach((rad,i)=>{ ctx.beginPath(); ctx.arc(cx,cy,rad,0,TAU); ctx.strokeStyle=`hsla(${hue+i*40},90%,70%,${.22+pulse*.25})`; ctx.lineWidth=2+pulse*2; ctx.shadowColor=`hsl(${hue+i*40} 90% 60%)`; ctx.shadowBlur=8+pulse*14; ctx.stroke(); ctx.shadowBlur=0; });
+    // lõi
+    ctx.beginPath(); ctx.arc(cx,cy,26+pulse*5,0,TAU); const cg=ctx.createRadialGradient(cx,cy,2,cx,cy,34); cg.addColorStop(0,"#fff"); cg.addColorStop(.4,`hsl(${hue} 90% 65%)`); cg.addColorStop(1,"rgba(0,0,0,0)"); ctx.fillStyle=cg; ctx.fill();
+
+    // chướng ngại
+    obs.forEach(o=>{
+      const age=T-o.born, rad=R[o.lane];
+      if(age<o.tele){ const bl=.35+.35*Math.sin(age*26); ctx.beginPath(); ctx.arc(cx,cy,rad,o.a,o.a+o.len); ctx.strokeStyle=`rgba(255,80,110,${bl})`; ctx.lineWidth=3; ctx.setLineDash([6,8]); ctx.stroke(); ctx.setLineDash([]); }
+      else { const fade=Math.min(1,(o.life-age)/.5); ctx.save(); ctx.globalAlpha=fade; ctx.beginPath(); ctx.arc(cx,cy,rad,o.a,o.a+o.len); ctx.lineCap="round"; ctx.lineWidth=20; ctx.strokeStyle="#ff3b6b"; ctx.shadowColor="#ff3b6b"; ctx.shadowBlur=20; ctx.stroke(); ctx.shadowBlur=0; ctx.lineWidth=7; ctx.strokeStyle="#ffd0da"; ctx.stroke(); ctx.restore(); }
+    });
+    // sao
+    coins.forEach(c=>{ const p=pos(c.a,R[c.lane]); const age=T-c.born, fade=Math.min(1,(c.life-age)/.8), sc=1+.12*Math.sin(T*8+c.a*5);
+      ctx.save(); ctx.globalAlpha=fade; ctx.translate(p.x,p.y); ctx.rotate(T*2+c.a); ctx.scale(sc,sc); ctx.shadowColor="#ffd84a"; ctx.shadowBlur=14; ctx.fillStyle="#ffd84a"; ctx.beginPath();
+      for(let i=0;i<10;i++){const rr=i%2?4.2:10,aa=i*Math.PI/5-Math.PI/2; ctx.lineTo(Math.cos(aa)*rr,Math.sin(aa)*rr);} ctx.closePath(); ctx.fill(); ctx.restore(); });
+    // đuôi
+    trail.forEach((t,i)=>{ const k=i/trail.length; ctx.globalAlpha=k*.6; ctx.fillStyle=`hsl(${hue+k*60} 95% 70%)`; ctx.beginPath(); ctx.arc(t.x,t.y,2+k*7,0,TAU); ctx.fill(); }); ctx.globalAlpha=1;
+    // người chơi
+    if(state!=="over"){ const p=pos(th,r); const blink=inv>0&&Math.floor(T*16)%2===0;
+      if(!blink){ ctx.save(); ctx.shadowColor=`hsl(${hue} 100% 70%)`; ctx.shadowBlur=22; ctx.fillStyle="#fff"; ctx.beginPath(); ctx.arc(p.x,p.y,8.5,0,TAU); ctx.fill(); ctx.restore();
+        ctx.fillStyle=`hsl(${hue} 100% 65%)`; ctx.beginPath(); ctx.arc(p.x,p.y,4.5,0,TAU); ctx.fill(); } }
+    // vòng sóng + hạt
+    rings.forEach(g=>{ ctx.strokeStyle=`rgba(${g.c},${Math.max(0,g.life/g.m)})`; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(g.x,g.y,g.r,0,TAU); ctx.stroke(); });
+    parts.forEach(p=>{ctx.globalAlpha=Math.max(0,p.life/p.m);ctx.fillStyle=p.c;ctx.fillRect(p.x,p.y,p.s,p.s);}); ctx.globalAlpha=1;
+
+    // chữ nổi
+    ctx.textAlign="center";
+    texts.forEach(t=>{ const s=t.big?1.25:1; ctx.save(); ctx.globalAlpha=Math.min(1,t.life*2); ctx.translate(cx,Math.max(150,t.y)); ctx.scale(s,s); ctx.font="900 22px system-ui,sans-serif"; ctx.lineWidth=4; ctx.strokeStyle="rgba(0,0,0,.5)"; ctx.strokeText(t.t,0,0); ctx.fillStyle=t.c; ctx.fillText(t.t,0,0); ctx.restore(); });
+    if(flipWarn&&state==="playing"){ ctx.globalAlpha=.5+.5*Math.sin(T*20); ctx.font="bold 15px system-ui,sans-serif"; ctx.fillStyle="#fde047"; ctx.fillText("⟲  SẮP ĐẢO CHIỀU  ⟳",cx,cy+R[1]+48); ctx.globalAlpha=1; }
+    if(banner){ const k=Math.min(1,(1.5-banner.life)*5); ctx.save(); ctx.globalAlpha=Math.min(1,banner.life*2); ctx.translate(cx,H*.3); const sc=.6+.4*k+Math.sin(k*3.14)*.25; ctx.scale(sc,sc);
+      ctx.font="900 38px system-ui,sans-serif"; ctx.lineWidth=7; ctx.strokeStyle="rgba(0,0,0,.5)"; ctx.strokeText(banner.t,0,0);
+      const gg=ctx.createLinearGradient(-130,0,130,0); gg.addColorStop(0,"#fde047"); gg.addColorStop(.5,"#fb923c"); gg.addColorStop(1,"#f472b6"); ctx.fillStyle=gg; ctx.fillText(banner.t,0,0); ctx.restore(); }
+
+    // HUD
+    if(state!=="menu"){
+      ctx.save(); ctx.translate(cx,64); const ps=1+scorePop*.3; ctx.scale(ps,ps); ctx.font="900 50px system-ui,sans-serif"; ctx.lineWidth=5; ctx.strokeStyle="rgba(0,0,0,.4)"; ctx.strokeText(score,0,0); ctx.fillStyle="#fff"; ctx.fillText(score,0,0); ctx.restore();
+      ctx.font="13px system-ui,sans-serif"; ctx.fillStyle="rgba(255,255,255,.55)"; ctx.fillText("Kỷ lục: "+best,cx,86);
+      ctx.font="22px system-ui,sans-serif"; ctx.fillStyle="#fb7185"; ctx.fillText("♥".repeat(Math.max(0,hearts))+"♡".repeat(Math.max(0,3-hearts)),cx,114);
+      if(combo>=3&&state==="playing"){ ctx.font="bold 17px system-ui,sans-serif"; ctx.fillStyle=`hsl(${(T*220)%360} 95% 68%)`; ctx.fillText("COMBO x"+combo,cx,H-28); }
+    }
+    ctx.restore();
+
+    if(flashA>0){ ctx.fillStyle=`rgba(${flashC},${flashA})`; ctx.fillRect(0,0,W,H); }
+    const vg=ctx.createRadialGradient(cx,cy,H*.3,cx,cy,H*.78); vg.addColorStop(0,"rgba(0,0,0,0)"); vg.addColorStop(1,"rgba(0,0,0,.45)"); ctx.fillStyle=vg; ctx.fillRect(0,0,W,H);
+
+    // màn hình menu / thua
+    if(state==="menu"||state==="over"){
+      ctx.fillStyle=state==="menu"?"rgba(6,8,20,.62)":"rgba(6,8,20,.74)"; ctx.fillRect(0,0,W,H);
+      ctx.textAlign="center"; ctx.fillStyle="#f8fafc";
+      if(state==="menu"){
+        const bob=Math.sin(menuT*3)*4;
+        ctx.font="900 36px system-ui,sans-serif"; ctx.fillText("QUỸ ĐẠO",cx,90+bob); ctx.fillText("ĐIÊN",cx,130+bob);
+        ctx.font="15px system-ui,sans-serif"; ctx.fillStyle="#cbd5e1";
+        ctx.fillText("Chạm để nhảy giữa 2 vòng",cx,cy+R[1]+40);
+        ctx.fillText("Nhặt ★ · Né gai đỏ · Né sát nút = thưởng",cx,cy+R[1]+62);
+        ctx.globalAlpha=.6+.4*Math.sin(menuT*5); ctx.font="bold 17px system-ui,sans-serif"; ctx.fillStyle="#4ade80"; ctx.fillText("Space / Chạm để bắt đầu",cx,cy+R[1]+100); ctx.globalAlpha=1;
+        // chấm quay mẫu
+        const p=pos(th,R[1]); ctx.fillStyle="#fff"; ctx.shadowColor="#8ab4ff"; ctx.shadowBlur=18; ctx.beginPath(); ctx.arc(p.x,p.y,8,0,TAU); ctx.fill(); ctx.shadowBlur=0;
+      } else {
+        ctx.font="900 32px system-ui,sans-serif"; ctx.fillText("HẾT MẠNG!",cx,cy-70);
+        ctx.font="22px system-ui,sans-serif"; ctx.fillStyle="#e2e8f0"; ctx.fillText(`Điểm: ${score}`,cx,cy-30);
+        ctx.font="14px system-ui,sans-serif"; ctx.fillStyle="#94a3b8"; ctx.fillText(`Né sát nút: ${near} · Combo cao nhất: ${maxCombo}`,cx,cy-2);
+        if(score>0&&score>=best){ ctx.fillStyle="#facc15"; ctx.font="bold 16px system-ui,sans-serif"; ctx.fillText("★ Kỷ lục mới! ★",cx,cy+28); }
+        ctx.globalAlpha=.6+.4*Math.sin(T*5); ctx.font="bold 16px system-ui,sans-serif"; ctx.fillStyle="#4ade80"; ctx.fillText("Space / Chạm để chơi lại",cx,cy+72); ctx.globalAlpha=1;
+      }
+    }
+  }
+  requestAnimationFrame(frame);
+  window.__q={get s(){return {state,score,hearts,combo,near,lane,th,r,obs:obs.length,coins:coins.length};},act:action};
+})();
+</script>
+</body>
+</html>
